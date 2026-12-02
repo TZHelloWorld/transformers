@@ -312,8 +312,8 @@ if TYPE_CHECKING:
     from .metaclip_2 import *
     from .mgp_str import *
     from .mimi import *
+    from .mimo_v2_6_flash import *
     from .mimo_v2_flash import *
-    from .mimo_v2_vl import *
     from .minicpm3 import *
     from .minicpm5_moe import *
     from .minicpm_ocr import *

@@ -16,12 +16,12 @@ import unittest
 
 import numpy as np
 
-from transformers import MiMoV2VLFeatureExtractor
+from transformers import MiMoV2_6FlashFeatureExtractor
 
 
-class MiMoV2VLFeatureExtractorTest(unittest.TestCase):
+class MiMoV2_6FlashFeatureExtractorTest(unittest.TestCase):
     def test_unpadded_codec_batch_preserves_group_boundaries(self):
-        extractor = MiMoV2VLFeatureExtractor(num_codebooks=2, group_size=2)
+        extractor = MiMoV2_6FlashFeatureExtractor(num_codebooks=2, group_size=2)
         codes = np.arange(10, dtype=np.int64).reshape(5, 2)
         result = extractor([codes[:3], codes], is_tokenized=True, padding=False)
         self.assertEqual(result.audio_feature_lens, [2, 3])
@@ -31,7 +31,7 @@ class MiMoV2VLFeatureExtractorTest(unittest.TestCase):
         self.assertEqual(result.attention_mask, [[1, 1], [1, 1, 1]])
 
     def test_codec_mask_can_be_omitted(self):
-        extractor = MiMoV2VLFeatureExtractor(num_codebooks=2)
+        extractor = MiMoV2_6FlashFeatureExtractor(num_codebooks=2)
         result = extractor(np.ones((5, 2), dtype=np.int64), is_tokenized=True, return_attention_mask=False)
         self.assertNotIn("attention_mask", result)
         self.assertEqual(result.audio_feature_lens, [2])

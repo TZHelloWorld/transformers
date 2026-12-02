@@ -28,10 +28,10 @@ from transformers import (
     AutoImageProcessor,
     AutoProcessor,
     AutoVideoProcessor,
-    MiMoV2VLFeatureExtractor,
-    MiMoV2VLImageProcessor,
-    MiMoV2VLProcessor,
-    MiMoV2VLVideoProcessor,
+    MiMoV2_6FlashFeatureExtractor,
+    MiMoV2_6FlashImageProcessor,
+    MiMoV2_6FlashProcessor,
+    MiMoV2_6FlashVideoProcessor,
     PreTrainedTokenizerFast,
 )
 from transformers.testing_utils import (
@@ -102,13 +102,13 @@ def make_processor(**kwargs):
         additional_special_tokens=SPECIAL_TOKENS,
     )
     size = {"shortest_edge": 16, "longest_edge": 256}
-    return MiMoV2VLProcessor(
+    return MiMoV2_6FlashProcessor(
         tokenizer=tokenizer,
-        image_processor=MiMoV2VLImageProcessor(patch_size=2, merge_size=2, size=size),
-        video_processor=MiMoV2VLVideoProcessor(
+        image_processor=MiMoV2_6FlashImageProcessor(patch_size=2, merge_size=2, size=size),
+        video_processor=MiMoV2_6FlashVideoProcessor(
             patch_size=2, merge_size=2, size=size, total_max_pixels=1024, min_frames=2, max_frames=16
         ),
-        feature_extractor=MiMoV2VLFeatureExtractor(num_codebooks=8),
+        feature_extractor=MiMoV2_6FlashFeatureExtractor(num_codebooks=8),
         **kwargs,
     )
 
@@ -116,7 +116,7 @@ def make_processor(**kwargs):
 @require_torch
 @require_torchvision
 @require_vision
-class MiMoV2VLProcessorTest(unittest.TestCase):
+class MiMoV2_6FlashProcessorTest(unittest.TestCase):
     def setUp(self):
         self.processor = make_processor()
         image = np.arange(4 * 8 * 3, dtype=np.uint8).reshape(4, 8, 3)
@@ -376,18 +376,18 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
             p(text=p.audio_token, audio=np.zeros(24000), sampling_rate=16000)
 
     def test_numpy_feature_extraction_fallback(self):
-        extractor = MiMoV2VLFeatureExtractor(win_length=480)
+        extractor = MiMoV2_6FlashFeatureExtractor(win_length=480)
         waveform = np.random.default_rng(0).standard_normal(24000).astype(np.float32) * 0.1
         expected = extractor(waveform, return_tensors="np")
         with patch(
-            "transformers.models.mimo_v2_vl.feature_extraction_mimo_v2_vl.is_torch_available",
+            "transformers.models.mimo_v2_6_flash.feature_extraction_mimo_v2_6_flash.is_torch_available",
             return_value=False,
         ):
             actual = extractor(waveform, return_tensors="np")
         np.testing.assert_allclose(actual.input_features, expected.input_features, rtol=1e-4, atol=2e-4)
         np.testing.assert_array_equal(actual.audio_feature_lens, expected.audio_feature_lens)
 
-    def test_call_time_sizes_and_compression(self):
+    def test_call_time_sizes(self):
         p = self.processor
         out = p(
             text=p.image_token,
@@ -399,12 +399,12 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
         out = p(
             text=p.video_token,
             videos=self.video,
-            temporal_compression_ratio=2,
+            videos_kwargs={"size": {"shortest_edge": 64, "longest_edge": 64}},
             return_tensors="pt",
             **self.video_kwargs(),
         )
-        self.assertEqual(out.video_grid_thw.tolist(), [[4, 2, 4]])
-        self.assertEqual(out.input_ids[0].tolist().count(p.video_token_id), 4)
+        self.assertEqual(out.video_grid_thw.tolist(), [[3, 4, 6]])
+        self.assertEqual(out.input_ids[0].tolist().count(p.video_token_id), 18)
 
     def test_missing_media_and_bad_video_metadata(self):
         p = self.processor
@@ -424,14 +424,14 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             p.save_pretrained(directory)
             restored = AutoProcessor.from_pretrained(directory, local_files_only=True)
-            self.assertIsInstance(restored, MiMoV2VLProcessor)
+            self.assertIsInstance(restored, MiMoV2_6FlashProcessor)
             self.assertEqual(restored.video_audio_interleave_length, 3)
             self.assertTrue(restored.use_per_grid_t_timestamps)
             self.assertEqual(restored.chat_template, template)
             for auto_class, expected_class in [
-                (AutoImageProcessor, MiMoV2VLImageProcessor),
-                (AutoVideoProcessor, MiMoV2VLVideoProcessor),
-                (AutoFeatureExtractor, MiMoV2VLFeatureExtractor),
+                (AutoImageProcessor, MiMoV2_6FlashImageProcessor),
+                (AutoVideoProcessor, MiMoV2_6FlashVideoProcessor),
+                (AutoFeatureExtractor, MiMoV2_6FlashFeatureExtractor),
             ]:
                 self.assertIsInstance(auto_class.from_pretrained(directory, local_files_only=True), expected_class)
             expected = p(text=p.image_token, images=self.image, return_tensors="pt")
@@ -559,7 +559,7 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
         original = extractor(waveform, return_tensors="np").input_features
         extractor.f_max = 8000
         changed = extractor(waveform, return_tensors="np").input_features
-        expected = MiMoV2VLFeatureExtractor(f_max=8000)(waveform, return_tensors="np").input_features
+        expected = MiMoV2_6FlashFeatureExtractor(f_max=8000)(waveform, return_tensors="np").input_features
         np.testing.assert_array_equal(changed, expected)
         self.assertFalse(np.array_equal(original, changed))
         with tempfile.TemporaryDirectory() as directory:
@@ -660,7 +660,7 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             processor.save_pretrained(directory)
             restored = AutoProcessor.from_pretrained(directory, local_files_only=True)
-            self.assertIsInstance(restored, MiMoV2VLProcessor)
+            self.assertIsInstance(restored, MiMoV2_6FlashProcessor)
             self.assertEqual(restored.chat_template, processor.chat_template)
             actual = restored(**kwargs)
         self.assertEqual(set(actual), set(expected))
@@ -674,7 +674,7 @@ class MiMoV2VLProcessorTest(unittest.TestCase):
 @require_vision
 @require_torchcodec
 @unittest.skip("The native MiMo V2.6 checkpoints are not released yet")
-class MiMoV2VLProcessorIntegrationTest(unittest.TestCase):
+class MiMoV2_6FlashProcessorIntegrationTest(unittest.TestCase):
     """Exercise real Hub downloads and media decoders without downloading model weights."""
 
     model_id = "XiaomiMiMo/MiMo-V2.6-Flash-RL"
@@ -710,7 +710,7 @@ class MiMoV2VLProcessorIntegrationTest(unittest.TestCase):
 
     @parameterized.expand([("url", False), ("url", True), ("alias", False), ("nested_alias", False)])
     def test_mixed_media_urls_match_files_and_saved_processor(self, content_format, batched):
-        self.assertIsInstance(self.processor, MiMoV2VLProcessor)
+        self.assertIsInstance(self.processor, MiMoV2_6FlashProcessor)
         url_content = []
         for modality, (repo_id, filename) in MEDIA_FIXTURES.items():
             url = hf_hub_url(repo_id, filename, repo_type="dataset")
@@ -777,7 +777,7 @@ class MiMoV2VLProcessorIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.processor.save_pretrained(directory)
             restored = AutoProcessor.from_pretrained(directory, local_files_only=True)
-            self.assertIsInstance(restored, MiMoV2VLProcessor)
+            self.assertIsInstance(restored, MiMoV2_6FlashProcessor)
             self.assertEqual(restored.chat_template, self.processor.chat_template)
             reloaded = restored.apply_chat_template(path_messages, **kwargs)
             self.assertEqual(set(reloaded), set(expected))
@@ -789,8 +789,8 @@ class MiMoV2VLProcessorIntegrationTest(unittest.TestCase):
 @require_torchcodec
 @require_torchvision
 @require_vision
-class MiMoV2VLProcessorCommonTest(ProcessorTesterMixin, unittest.TestCase):
-    processor_class = MiMoV2VLProcessor
+class MiMoV2_6FlashProcessorCommonTest(ProcessorTesterMixin, unittest.TestCase):
+    processor_class = MiMoV2_6FlashProcessor
 
     @unittest.skip(
         "MiMo V2 VL interleaves the audio tracks of videos with `use_audio_in_video`, not in chat templates."

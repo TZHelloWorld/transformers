@@ -12,44 +12,50 @@ specific language governing permissions and limitations under the License.
 ⚠️ Note that this file is in Markdown but contains specific syntax for our doc-builder (similar to MDX) that may not be
 rendered properly in your Markdown viewer.
 -->
-*This model was contributed to Hugging Face Transformers on 2026-11-04.*
+*This model was contributed to Hugging Face Transformers on 2026-12-02.*
 
 <div class="flex flex-wrap space-x-1">
 <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-DE3412?style=flat&logo=pytorch&logoColor=white">
 </div>
 
-# MiMo V2 VL
+# MiMo V2.6 Flash
 
 ## Overview
 
-MiMo V2 VL generates text from text, images, audio, and video. It combines a mixture-of-experts language decoder
+MiMo V2.6 Flash generates text from text, images, audio, and video. It combines a mixture-of-experts language decoder
 with a visual encoder, audio codec embeddings, and a learned audio tokenizer. The language decoder alternates global
 and sliding-window attention with partial RoPE and attention sinks. The visual encoder processes spatial/temporal
 patches with row- and column-ordered attention windows.
 
-The following checkpoints share this implementation and provide their own model and preprocessing configurations.
-They are published in their original format: [convert them](#convert-the-original-checkpoints) first.
+This implementation targets [XiaomiMiMo/MiMo-V2.6-Flash-RL](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL).
+The checkpoint is published in its original format: [convert it](#convert-the-original-checkpoint) first.
 
-- [XiaomiMiMo/MiMo-V2.5](https://huggingface.co/XiaomiMiMo/MiMo-V2.5)
-- [XiaomiMiMo/MiMo-V2.6-Flash-RL](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-RL)
-- [XiaomiMiMo/MiMo-V2.6-Pro-RL](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL)
+### Implementation
 
-For the text-only MiMo-V2-Flash and MiMo-V2.5-Pro checkpoints, see [MiMo-V2-Flash](mimo_v2_flash).
+- The text decoder reuses MiMo V2 Flash through modular inheritance. V2.6 Flash changes the RoPE defaults and rotates
+  text queries and keys in float32. Sliding layers have twice the global layers' KV heads and are the only text
+  layers with attention sinks.
+- The vision encoder reuses Qwen patch embedding, MLP and merger components, with MiMo's grouped-query attention,
+  window masks, attention sinks and row/column patch traversal.
+- Audio understanding uses a learned mel-to-codec tokenizer followed by grouped codec embeddings and a local
+  transformer. These are composed with the vision encoder and text decoder using ordinary 1D language positions.
+- `modular_mimo_v2_6_flash.py` generates the configuration, modeling, image and video processing files. The independent
+  `processing_mimo_v2_6_flash.py` and `feature_extraction_mimo_v2_6_flash.py` implement prompt assembly and audio preprocessing.
 
 ## Usage
 
 Use [`AutoModelForImageTextToText`] or [`AutoModelForCausalLM`] for generation. Both select
-[`MiMoV2VLForConditionalGeneration`] and support the same multimodal inputs. [`AutoModel`] selects
-[`MiMoV2VLModel`], which returns hidden states and does not provide `generate()`.
+[`MiMoV2_6FlashForConditionalGeneration`] and support the same multimodal inputs. [`AutoModel`] selects
+[`MiMoV2_6FlashModel`], which returns hidden states and does not provide `generate()`.
 
-### Convert the original checkpoints
+### Convert the original checkpoint
 
-The original checkpoints (`model_type="mimo_v2"`) store FP8/MXFP4 weights, TP-interleaved fused QKV projections and
-the learned audio tokenizer in a separate directory. Convert them once to the native, dequantized format, together
+The original checkpoint (`model_type="mimo_v2"`) stores FP8/MXFP4 weights, TP-interleaved fused QKV projections and
+the learned audio tokenizer in a separate directory. Convert it once to the native, dequantized format, together
 with the processor:
 
 ```bash
-python src/transformers/models/mimo_v2_vl/convert_mimo_v2_vl_weights_to_hf.py \
+python src/transformers/models/mimo_v2_6_flash/convert_mimo_v2_6_flash_weights_to_hf.py \
     --input_dir /path/to/MiMo-V2.6-Flash-RL --output_dir /path/to/MiMo-V2.6-Flash-RL-hf --device cuda
 ```
 
@@ -57,12 +63,9 @@ Add `--dry_run` to only validate the conversion: the configuration, the processo
 converted weights are checked from the safetensors headers, without reading the weights. The converted directory can
 be published as a native repository, for example with `hf upload-large-folder <repo_id> <output_dir>`.
 
-The converted checkpoint has `model_type="mimo_v2_vl"` and `architectures=["MiMoV2VLForConditionalGeneration"]`.
-Its BF16 weights need approximately 620 GB (580 GiB) of disk space for MiMo-V2.6-Flash-RL, and 2 TB for
-MiMo-V2.6-Pro-RL. Text-only checkpoints such as
-MiMo-V2.5-Pro are converted by the same script to `model_type="mimo_v2_flash"` and [`MiMoV2FlashForCausalLM`]. The
-original MiMo-V2-Flash checkpoint already uses the native format. The examples below use `model_id` for a converted
-checkpoint.
+The converted checkpoint has `model_type="mimo_v2_6_flash"` and `architectures=["MiMoV2_6FlashForConditionalGeneration"]`.
+Its BF16 weights need approximately 620 GB (580 GiB) of disk space. The examples below use `model_id` for a converted
+MiMo-V2.6-Flash-RL checkpoint.
 
 Install Transformers from source with PyTorch, torchvision, Pillow, and Accelerate. For audio and video files,
 install [TorchCodec](https://github.com/pytorch/torchcodec#installing-torchcodec) 0.5 or newer and its FFmpeg dependencies,
@@ -238,7 +241,7 @@ example `{"type": "image_url", "image_url": {"url": "https://..."}}`.
 
 ## Configuration and input notes
 
-- [`MiMoV2VLTextConfig`] shares the MiMo V2 text-family settings of [`MiMoV2FlashConfig`]. Customize it with
+- [`MiMoV2_6FlashTextConfig`] shares the Flash decoder structure of [`MiMoV2FlashConfig`]. Customize it with
   `layer_types`, `mlp_layer_types`, `rope_parameters` and `sliding_window`.
 - The vision encoder adds its learned attention sinks to the softmax denominator and normalizes its patch merger with
   RMSNorm, so its features differ from the remote code shipped with the original checkpoints.
@@ -259,64 +262,64 @@ example `{"type": "image_url", "image_url": {"url": "https://..."}}`.
   `apply_chat_template` does not support `load_audio_from_video`, which would not interleave the soundtrack.
   `video_audio_interleave_length` selects per-grid (`0`), video-then-audio (`-1`), or positive-duration grouping.
 
-## MiMoV2VLConfig
+## MiMoV2_6FlashConfig
 
-[[autodoc]] MiMoV2VLConfig
+[[autodoc]] MiMoV2_6FlashConfig
 
-## MiMoV2VLTextConfig
+## MiMoV2_6FlashTextConfig
 
-[[autodoc]] MiMoV2VLTextConfig
+[[autodoc]] MiMoV2_6FlashTextConfig
 
-## MiMoV2VLVisionConfig
+## MiMoV2_6FlashVisionConfig
 
-[[autodoc]] MiMoV2VLVisionConfig
+[[autodoc]] MiMoV2_6FlashVisionConfig
 
-## MiMoV2VLAudioConfig
+## MiMoV2_6FlashAudioConfig
 
-[[autodoc]] MiMoV2VLAudioConfig
+[[autodoc]] MiMoV2_6FlashAudioConfig
 
-## MiMoV2VLAudioTokenizerConfig
+## MiMoV2_6FlashAudioTokenizerConfig
 
-[[autodoc]] MiMoV2VLAudioTokenizerConfig
+[[autodoc]] MiMoV2_6FlashAudioTokenizerConfig
 
-## MiMoV2VLPreTrainedModel
+## MiMoV2_6FlashPreTrainedModel
 
-[[autodoc]] MiMoV2VLPreTrainedModel
+[[autodoc]] MiMoV2_6FlashPreTrainedModel
 
-## MiMoV2VLModel
+## MiMoV2_6FlashModel
 
-[[autodoc]] MiMoV2VLModel
+[[autodoc]] MiMoV2_6FlashModel
     - forward
     - get_image_features
     - get_video_features
     - get_audio_features
 
-## MiMoV2VLTextModel
+## MiMoV2_6FlashTextModel
 
-[[autodoc]] MiMoV2VLTextModel
+[[autodoc]] MiMoV2_6FlashTextModel
     - forward
 
-## MiMoV2VLForConditionalGeneration
+## MiMoV2_6FlashForConditionalGeneration
 
-[[autodoc]] MiMoV2VLForConditionalGeneration
+[[autodoc]] MiMoV2_6FlashForConditionalGeneration
     - forward
 
-## MiMoV2VLProcessor
+## MiMoV2_6FlashProcessor
 
-[[autodoc]] MiMoV2VLProcessor
+[[autodoc]] MiMoV2_6FlashProcessor
     - __call__
 
-## MiMoV2VLImageProcessor
+## MiMoV2_6FlashImageProcessor
 
-[[autodoc]] MiMoV2VLImageProcessor
+[[autodoc]] MiMoV2_6FlashImageProcessor
     - preprocess
 
-## MiMoV2VLVideoProcessor
+## MiMoV2_6FlashVideoProcessor
 
-[[autodoc]] MiMoV2VLVideoProcessor
+[[autodoc]] MiMoV2_6FlashVideoProcessor
     - preprocess
 
-## MiMoV2VLFeatureExtractor
+## MiMoV2_6FlashFeatureExtractor
 
-[[autodoc]] MiMoV2VLFeatureExtractor
+[[autodoc]] MiMoV2_6FlashFeatureExtractor
     - __call__

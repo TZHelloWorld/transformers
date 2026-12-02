@@ -24,14 +24,14 @@ from transformers import (
     AutoConfig,
     AutoModelForImageTextToText,
     AutoProcessor,
-    MiMoV2VLAudioConfig,
-    MiMoV2VLAudioTokenizerConfig,
-    MiMoV2VLConfig,
-    MiMoV2VLForConditionalGeneration,
-    MiMoV2VLModel,
-    MiMoV2VLTextConfig,
-    MiMoV2VLTextModel,
-    MiMoV2VLVisionConfig,
+    MiMoV2_6FlashAudioConfig,
+    MiMoV2_6FlashAudioTokenizerConfig,
+    MiMoV2_6FlashConfig,
+    MiMoV2_6FlashForConditionalGeneration,
+    MiMoV2_6FlashModel,
+    MiMoV2_6FlashTextConfig,
+    MiMoV2_6FlashTextModel,
+    MiMoV2_6FlashVisionConfig,
 )
 from transformers.testing_utils import (
     require_accelerate,
@@ -49,20 +49,20 @@ from ...vlm_tester import VLMModelTest, VLMModelTester
 if is_torch_available():
     import torch
 
-    from transformers.models.mimo_v2_vl import convert_mimo_v2_vl_weights_to_hf as convert_script
-    from transformers.models.mimo_v2_vl.modeling_mimo_v2_vl import (
-        MiMoV2VLAudioTokenizerRotaryEmbedding,
-        apply_rotary_pos_emb_fp32,
+    from transformers.models.mimo_v2_6_flash import convert_mimo_v2_6_flash_weights_to_hf as convert_script
+    from transformers.models.mimo_v2_6_flash.modeling_mimo_v2_6_flash import (
+        MiMoV2_6FlashAudioTokenizerRotaryEmbedding,
+        apply_rotary_pos_emb,
         eager_attention_forward,
     )
 
 
 def get_config():
-    return MiMoV2VLConfig(
+    return MiMoV2_6FlashConfig(
         image_token_id=4,
         video_token_id=5,
         audio_token_id=6,
-        text_config=MiMoV2VLTextConfig(
+        text_config=MiMoV2_6FlashTextConfig(
             vocab_size=64,
             hidden_size=32,
             intermediate_size=48,
@@ -71,10 +71,6 @@ def get_config():
             num_key_value_heads=2,
             head_dim=8,
             v_head_dim=4,
-            swa_num_attention_heads=4,
-            swa_num_key_value_heads=4,
-            swa_head_dim=8,
-            swa_v_head_dim=4,
             rope_parameters={
                 "full_attention": {"rope_type": "default", "rope_theta": 10000000.0, "partial_rotary_factor": 1.0},
                 "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 1.0},
@@ -88,7 +84,7 @@ def get_config():
             pad_token_id=0,
             eos_token_id=3,
         ),
-        vision_config=MiMoV2VLVisionConfig(
+        vision_config=MiMoV2_6FlashVisionConfig(
             hidden_size=16,
             intermediate_size=24,
             depth=3,
@@ -103,7 +99,7 @@ def get_config():
             patch_orders=["row_major", "row_major", "column_major"],
             sliding_window=2,
         ),
-        audio_config=MiMoV2VLAudioConfig(
+        audio_config=MiMoV2_6FlashAudioConfig(
             num_codebooks=4,
             group_size=2,
             hidden_size=16,
@@ -115,7 +111,7 @@ def get_config():
             codebook_vocab_sizes=[16] * 4,
             codebook_pad_token_ids=[15] * 4,
         ),
-        audio_tokenizer_config=MiMoV2VLAudioTokenizerConfig(
+        audio_tokenizer_config=MiMoV2_6FlashAudioTokenizerConfig(
             hidden_size=16,
             num_mel_bins=4,
             num_hidden_layers=2,
@@ -128,17 +124,17 @@ def get_config():
     )
 
 
-class MiMoV2VLModelTester(VLMModelTester):
-    base_model_class = MiMoV2VLModel
-    config_class = MiMoV2VLConfig
-    text_config_class = MiMoV2VLTextConfig
-    vision_config_class = MiMoV2VLVisionConfig
-    conditional_generation_class = MiMoV2VLForConditionalGeneration
+class MiMoV2_6FlashModelTester(VLMModelTester):
+    base_model_class = MiMoV2_6FlashModel
+    config_class = MiMoV2_6FlashConfig
+    text_config_class = MiMoV2_6FlashTextConfig
+    vision_config_class = MiMoV2_6FlashVisionConfig
+    conditional_generation_class = MiMoV2_6FlashForConditionalGeneration
 
     def __init__(self, parent, **kwargs):
         text_config = get_config().text_config
-        # Each image has 2x2 patches of 3x2x2x2 pixels, merged into a single token.
-        kwargs.setdefault("num_image_tokens", 1)
+        # Each image has 2x4 patches of 3x2x2x2 pixels, merged into two tokens.
+        kwargs.setdefault("num_image_tokens", 2)
         kwargs.setdefault("image_token_id", get_config().image_token_id)
         kwargs.setdefault("vocab_size", text_config.vocab_size)
         kwargs.setdefault("hidden_size", text_config.hidden_size)
@@ -164,14 +160,14 @@ class MiMoV2VLModelTester(VLMModelTester):
 
     def create_pixel_values(self, batch_size: int | None = None):
         batch_size = batch_size if batch_size is not None else self.batch_size
-        return floats_tensor([batch_size * 4, 24]).to(torch_device)
+        return floats_tensor([batch_size * 8, 24]).to(torch_device)
 
     def get_additional_inputs(self, config, input_ids, pixel_values, batch_size: int | None = None):
         batch_size = batch_size if batch_size is not None else self.batch_size
-        return {"image_grid_thw": torch.tensor([[1, 2, 2]] * batch_size, device=torch_device)}
+        return {"image_grid_thw": torch.tensor([[1, 2, 4]] * batch_size, device=torch_device)}
 
 
-class MiMoV2VLTextModelTester:
+class MiMoV2_6FlashTextModelTester:
     def __init__(self, parent):
         self.parent = parent
         self.batch_size = 2
@@ -183,7 +179,7 @@ class MiMoV2VLTextModelTester:
         self.is_training = True
 
     def get_config(self):
-        return MiMoV2VLModelTester(self.parent).get_config().text_config
+        return MiMoV2_6FlashModelTester(self.parent).get_config().text_config
 
     def prepare_config_and_inputs_for_common(self):
         config = self.get_config()
@@ -192,7 +188,7 @@ class MiMoV2VLTextModelTester:
         return config, {"input_ids": input_ids, "attention_mask": attention_mask}
 
 
-class MiMoV2VLCommonTestMixin:
+class MiMoV2_6FlashCommonTestMixin:
     @parameterized.expand([("linear",), ("dynamic",), ("yarn",)])
     @unittest.skip("MiMo V2 VL uses per-layer-type RoPE parameters, which the common RoPE tests do not cover.")
     def test_model_rope_scaling_from_config(self, scaling_type):
@@ -216,22 +212,22 @@ class MiMoV2VLCommonTestMixin:
 
 
 @require_torch
-class MiMoV2VLCommonModelTest(MiMoV2VLCommonTestMixin, VLMModelTest, unittest.TestCase):
-    model_tester_class = MiMoV2VLModelTester
+class MiMoV2_6FlashCommonModelTest(MiMoV2_6FlashCommonTestMixin, VLMModelTest, unittest.TestCase):
+    model_tester_class = MiMoV2_6FlashModelTester
     has_attentions = False
     test_torch_exportable = False
     # Common API tests use text and image inputs. Modality-specific gradients and frozen audio encoding are tested
     # below.
     test_all_params_have_gradient = False
 
-    def _check_past_key_values_for_generate(self, batch_size, past_key_values, seq_length, config):
+    def _check_cache_for_generate(self, batch_size, cache, seq_length, config):
         text_config = config.get_text_config()
-        self.assertEqual(len(past_key_values.layers), text_config.num_hidden_layers)
-        for index, layer in enumerate(past_key_values.layers):
+        self.assertEqual(len(cache.layers), text_config.num_hidden_layers)
+        for index, layer in enumerate(cache.layers):
             sliding = text_config.layer_types[index] == "sliding_attention"
-            num_heads = text_config.swa_num_key_value_heads if sliding else text_config.num_key_value_heads
-            key_dim = text_config.swa_head_dim if sliding else text_config.head_dim
-            value_dim = text_config.swa_v_head_dim if sliding else text_config.v_head_dim
+            num_heads = text_config.num_key_value_heads * (2 if sliding else 1)
+            key_dim = text_config.head_dim
+            value_dim = text_config.v_head_dim
             length = min(seq_length, text_config.sliding_window - 1) if layer.is_sliding else seq_length
             self.assertEqual(layer.keys.shape, (batch_size, num_heads, length, key_dim))
             self.assertEqual(layer.values.shape, (batch_size, num_heads, length, value_dim))
@@ -274,21 +270,21 @@ class MiMoV2VLCommonModelTest(MiMoV2VLCommonTestMixin, VLMModelTest, unittest.Te
 
 
 @require_torch
-class MiMoV2VLTextCommonModelTest(MiMoV2VLCommonTestMixin, ModelTesterMixin, unittest.TestCase):
-    all_model_classes = (MiMoV2VLTextModel,) if is_torch_available() else ()
+class MiMoV2_6FlashTextCommonModelTest(MiMoV2_6FlashCommonTestMixin, ModelTesterMixin, unittest.TestCase):
+    all_model_classes = (MiMoV2_6FlashTextModel,) if is_torch_available() else ()
     has_attentions = False
     test_torch_exportable = False
     test_all_params_have_gradient = False
 
     def setUp(self):
-        self.model_tester = MiMoV2VLTextModelTester(self)
+        self.model_tester = MiMoV2_6FlashTextModelTester(self)
 
 
 @require_torch
-class MiMoV2VLModelTest(unittest.TestCase):
+class MiMoV2_6FlashModelTest(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(0)
-        self.model = MiMoV2VLForConditionalGeneration(get_config()).eval()
+        self.model = MiMoV2_6FlashForConditionalGeneration(get_config()).eval()
 
     def image_inputs(self):
         return {
@@ -388,7 +384,7 @@ class MiMoV2VLModelTest(unittest.TestCase):
         config.text_config.sliding_window = 9
         config.text_config.layer_types = ["sliding_attention", "full_attention"]
         config.text_config.rope_parameters["full_attention"]["rope_theta"] = 20000.0
-        model = MiMoV2VLForConditionalGeneration(config).eval()
+        model = MiMoV2_6FlashForConditionalGeneration(config).eval()
         inputs = {"input_ids": torch.tensor([[2, 7, 8, 9]])}
         with tempfile.TemporaryDirectory() as directory, torch.no_grad():
             expected = model(**inputs, use_cache=False).logits
@@ -438,9 +434,7 @@ class MiMoV2VLModelTest(unittest.TestCase):
             expected = self.model(input_ids=tokens, use_cache=False).logits
             cached = self.model(input_ids=tokens[:, :3], use_cache=True)
             for index in range(3, tokens.shape[1]):
-                cached = self.model(
-                    input_ids=tokens[:, index : index + 1], past_key_values=cached.past_key_values, use_cache=True
-                )
+                cached = self.model(input_ids=tokens[:, index : index + 1], cache=cached.cache, use_cache=True)
                 torch.testing.assert_close(cached.logits[:, -1], expected[:, index], rtol=1e-4, atol=1e-5)
 
     def test_padding_does_not_change_text_logits(self):
@@ -520,9 +514,9 @@ class MiMoV2VLModelTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.model.save_pretrained(directory)
             config = AutoConfig.from_pretrained(directory, local_files_only=True)
-            self.assertIsInstance(config, MiMoV2VLConfig)
+            self.assertIsInstance(config, MiMoV2_6FlashConfig)
             restored = AutoModelForImageTextToText.from_pretrained(directory, local_files_only=True).eval()
-            self.assertIsInstance(restored, MiMoV2VLForConditionalGeneration)
+            self.assertIsInstance(restored, MiMoV2_6FlashForConditionalGeneration)
             with torch.no_grad():
                 torch.testing.assert_close(expected_logits, restored(**inputs).logits, rtol=0, atol=0)
                 torch.testing.assert_close(
@@ -560,11 +554,11 @@ class MiMoV2VLModelTest(unittest.TestCase):
                 self.assertEqual(torch.allclose(actual[0], expected[0]), is_local)
 
     def test_segmented_audio_token_count_and_left_padding(self):
-        from transformers import MiMoV2VLFeatureExtractor
+        from transformers import MiMoV2_6FlashFeatureExtractor
 
         model = self.model.model
         model.config.audio_tokenizer_config.segment_length = 9
-        extractor = MiMoV2VLFeatureExtractor(segment_length=9, group_size=2)
+        extractor = MiMoV2_6FlashFeatureExtractor(segment_length=9, group_size=2)
         length = extractor._get_audio_token_length(27)
         self.assertEqual(length, 5)
         features = torch.randn(1, 27, 4)
@@ -605,8 +599,8 @@ class MiMoV2VLModelTest(unittest.TestCase):
         prepared = self.model.prepare_inputs_for_generation(**inputs, use_cache=True)
         self.assertIn("pixel_values", prepared)
         with torch.no_grad():
-            cache = self.model(**inputs, use_cache=True).past_key_values
-        prepared = self.model.prepare_inputs_for_generation(**inputs, past_key_values=cache, use_cache=True)
+            cache = self.model(**inputs, use_cache=True).cache
+        prepared = self.model.prepare_inputs_for_generation(**inputs, cache=cache, use_cache=True)
         self.assertNotIn("pixel_values", prepared)
 
     @parameterized.expand([(dtype, dim) for dtype in ("float16", "bfloat16", "float32", "float64") for dim in (4, 8)])
@@ -615,14 +609,14 @@ class MiMoV2VLModelTest(unittest.TestCase):
         query = torch.randn(1, 2, 3, 8, dtype=dtype, device=torch_device, requires_grad=True)
         key = torch.randn(1, 1, 3, 8, dtype=dtype, device=torch_device, requires_grad=True)
         positions = torch.tensor([[0, 49000, 49001]], device=torch_device)
-        config = MiMoV2VLAudioTokenizerConfig(
+        config = MiMoV2_6FlashAudioTokenizerConfig(
             hidden_size=rotary_dim, num_attention_heads=1, rope_parameters={"rope_type": "default", "rope_theta": 1e4}
         )
         # float32 tables, as computed by the rotary embedding of the language model.
-        cos, sin = MiMoV2VLAudioTokenizerRotaryEmbedding(config).to(torch_device)(query.float(), positions)
+        cos, sin = MiMoV2_6FlashAudioTokenizerRotaryEmbedding(config).to(torch_device)(query.float(), positions)
         self.assertEqual(cos.dtype, torch.float32)
         self.assertEqual(sin.dtype, torch.float32)
-        actual = apply_rotary_pos_emb_fp32(query, key, cos, sin)
+        actual = apply_rotary_pos_emb(query, key, cos, sin)
         for value, original in zip(actual, (query, key)):
             self.assertEqual(value.dtype, dtype)
             self.assertEqual(value.shape, original.shape)
@@ -642,7 +636,7 @@ class MiMoV2VLModelTest(unittest.TestCase):
         query = torch.ones(1, 1, 1, 2, dtype=torch.bfloat16, device=torch_device, requires_grad=True)
         cos = torch.full((1, 1, 2), 0.6, dtype=torch.float32, device=torch_device)
         sin = torch.full((1, 1, 2), 0.8, dtype=torch.float32, device=torch_device)
-        rotated, _ = apply_rotary_pos_emb_fp32(query, query.detach(), cos, sin)
+        rotated, _ = apply_rotary_pos_emb(query, query.detach(), cos, sin)
         # Rotating (1, 1) gives (-0.2, 1.4); rounding either the phases or intermediate products changes this.
         expected = torch.tensor([[[[-0.2, 1.4]]]], dtype=torch.bfloat16, device=torch_device)
         torch.testing.assert_close(rotated, expected, rtol=0, atol=0)
@@ -652,17 +646,17 @@ class MiMoV2VLModelTest(unittest.TestCase):
 
     def test_audio_tokenizer_rotates_in_activation_dtype(self):
         # Like the original tokenizer: rotating in float32 instead changes about a fifth of the codec IDs.
-        config = MiMoV2VLAudioTokenizerConfig(hidden_size=8, num_attention_heads=1)
+        config = MiMoV2_6FlashAudioTokenizerConfig(hidden_size=8, num_attention_heads=1)
         hidden_states = torch.randn(1, 3, 8, dtype=torch.bfloat16, device=torch_device)
         positions = torch.tensor([[0, 1, 4000]], device=torch_device)
-        cos, sin = MiMoV2VLAudioTokenizerRotaryEmbedding(config).to(torch_device)(hidden_states, positions)
+        cos, sin = MiMoV2_6FlashAudioTokenizerRotaryEmbedding(config).to(torch_device)(hidden_states, positions)
         self.assertEqual((cos.dtype, sin.dtype), (torch.bfloat16, torch.bfloat16))
 
     @require_torch_accelerator
     def test_rotary_reinitialization_matches_cpu_construction(self):
         for theta in (10000.0, 10000000.0, 640000.0):
-            config = MiMoV2VLAudioTokenizerConfig(rope_parameters={"rope_type": "default", "rope_theta": theta})
-            rotary = MiMoV2VLAudioTokenizerRotaryEmbedding(config)
+            config = MiMoV2_6FlashAudioTokenizerConfig(rope_parameters={"rope_type": "default", "rope_theta": theta})
+            rotary = MiMoV2_6FlashAudioTokenizerRotaryEmbedding(config)
             expected = rotary.inv_freq.clone()
             rotary.to(torch_device)
             self.model._init_weights(rotary)
@@ -671,10 +665,10 @@ class MiMoV2VLModelTest(unittest.TestCase):
     @require_torch_accelerator
     def test_bfloat16_gpu_round_trip_at_long_positions(self):
         config = get_config()
-        config.text_config.head_dim = config.text_config.swa_head_dim = 192
+        config.text_config.head_dim = 192
         for parameters in config.text_config.rope_parameters.values():
             parameters["partial_rotary_factor"] = 0.334
-        model = MiMoV2VLForConditionalGeneration(config).eval()
+        model = MiMoV2_6FlashForConditionalGeneration(config).eval()
         for name, parameter in model.named_parameters():
             if not name.endswith("e_score_correction_bias"):
                 parameter.data = parameter.data.to(torch.bfloat16)
@@ -707,13 +701,13 @@ ORIGINAL_SPECIAL_TOKENS = [
 @slow
 @require_torch_accelerator
 @unittest.skip("The native MiMo V2.6 checkpoints are not released yet")
-class MiMoV2VLIntegrationTest(unittest.TestCase):
+class MiMoV2_6FlashIntegrationTest(unittest.TestCase):
     model_id = "XiaomiMiMo/MiMo-V2.6-Flash-RL"
 
     @classmethod
     def setUpClass(cls):
         cls.processor = AutoProcessor.from_pretrained(cls.model_id)
-        cls.model = MiMoV2VLForConditionalGeneration.from_pretrained(
+        cls.model = MiMoV2_6FlashForConditionalGeneration.from_pretrained(
             cls.model_id, device_map="auto", dtype=torch.bfloat16
         )
 
@@ -733,8 +727,8 @@ class MiMoV2VLIntegrationTest(unittest.TestCase):
         self.assertEqual(text, "The capital of France is Paris.")
 
 
-def write_original_checkpoint(model, directory, multimodal=True, tp_size=2, fp8_layer=None):
-    """Saves `model` in the layout of the original MiMo V2 checkpoints (flat config, fused TP-interleaved QKV)."""
+def write_original_checkpoint(model, directory, tp_size=2, fp8_layer=None):
+    """Saves a tiny Flash checkpoint with a flat config and fused TP-interleaved QKV."""
     from safetensors.torch import load_file, save_file
     from tokenizers import Tokenizer, models, pre_tokenizers
 
@@ -781,8 +775,6 @@ def write_original_checkpoint(model, directory, multimodal=True, tp_size=2, fp8_
     }
     weights, audio_weights = {}, {}
     for name, tensor in native_weights.items():
-        if not multimodal and not name.startswith(("model.language_model.", "lm_head.")):
-            continue
         name = convert_script.convert_key(name, native_to_original)
         if name.startswith("encoder."):
             audio_weights[name] = tensor
@@ -822,10 +814,10 @@ def write_original_checkpoint(model, directory, multimodal=True, tp_size=2, fp8_
         "num_key_value_heads": text_config.num_key_value_heads,
         "head_dim": text_config.head_dim,
         "v_head_dim": text_config.v_head_dim,
-        "swa_num_attention_heads": text_config.swa_num_attention_heads,
-        "swa_num_key_value_heads": text_config.swa_num_key_value_heads,
-        "swa_head_dim": text_config.swa_head_dim,
-        "swa_v_head_dim": text_config.swa_v_head_dim,
+        "swa_num_attention_heads": text_config.num_attention_heads,
+        "swa_num_key_value_heads": 2 * text_config.num_key_value_heads,
+        "swa_head_dim": text_config.head_dim,
+        "swa_v_head_dim": text_config.v_head_dim,
         "n_routed_experts": text_config.n_routed_experts,
         "num_experts_per_tok": text_config.num_experts_per_tok,
         "hybrid_layer_pattern": [int(kind == "sliding_attention") for kind in text_config.layer_types],
@@ -840,90 +832,89 @@ def write_original_checkpoint(model, directory, multimodal=True, tp_size=2, fp8_
         "eos_token_id": text_config.eos_token_id,
         "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128]},
     }
-    if multimodal:
-        vision = model.config.vision_config
-        vision_config = {
-            "depth": vision.depth,
-            "hidden_size": vision.hidden_size,
-            "intermediate_size": vision.intermediate_size,
-            "num_heads": vision.num_heads,
-            "num_key_value_heads": vision.num_key_value_heads,
-            "qk_channels": vision.head_dim,
-            "in_chans": vision.in_channels,
-            "patch_size": vision.patch_size,
-            "temporal_patch_size": vision.temporal_patch_size,
-            "spatial_merge_size": vision.spatial_merge_size,
-            "out_hidden_size": vision.out_hidden_size,
-            "visual_token_window_size": vision.sliding_window,
-            "use_sink": True,
-            "fullatt_block_indexes": [i for i, kind in enumerate(vision.layer_types) if kind == "full_attention"],
-            "vit_window_attn_types": [
-                -1 if kind == "full_attention" else int(order == "column_major")
-                for kind, order in zip(vision.layer_types, vision.patch_orders)
-            ],
-        }
-        audio = model.config.audio_config
-        audio_config = {
-            "audio_channels": audio.num_codebooks,
-            "group_size": audio.group_size,
-            "input_local_dim": audio.hidden_size,
-            "input_local_layers": audio.num_hidden_layers,
-            "input_local_attn_heads": audio.num_attention_heads,
-            "input_local_head_dim": audio.head_dim,
-            "input_local_intermediate_size": audio.intermediate_size,
-            "input_full_attention": True,
-            "add_post_norm": True,
-            "out_hidden_size": audio.out_hidden_size,
-            "projection_layers": 2,
-            "rope_theta": int(audio.rope_parameters["rope_theta"]),
-            "partial_rotary_factor": 1.0,
-            "speech_vocab_size": "-".join(map(str, audio.codebook_vocab_sizes)),
-            "speech_zeroemb_idx": "-".join(map(str, audio.codebook_pad_token_ids)),
-            "audio_segment_size": model.config.audio_tokenizer_config.segment_length,
-        }
-        token_ids = dict(
-            zip(["image", "video", "audio", "vision_start", "vision_end", "audio_start", "audio_end"], range(4, 11))
-        )
-        original_config.update(
-            vision_config=vision_config,
-            audio_config=audio_config,
-            **{f"{name}_token_id": token_id for name, token_id in token_ids.items()},
-            processor_config={
-                "patch_size": 2,
-                "merge_size": 2,
-                "image_min_pixels": 16,
-                "image_max_pixels": 256,
-                "video_start_token_id": 11,
-                "video_end_token_id": 12,
-                "audio_sampling_rate": 16000,
-                "audio_n_mels": 4,
-                "fps": 1.0,
-            },
-        )
-        (root / "audio_tokenizer").mkdir()
-        tokenizer = model.config.audio_tokenizer_config
-        audio_tokenizer_config = {
-            "d_model": tokenizer.hidden_size,
-            "n_mels": tokenizer.num_mel_bins,
-            "kernel_size": tokenizer.conv_kernel_size,
-            "stride_size": tokenizer.conv_stride,
-            "encoder_layers": tokenizer.num_hidden_layers,
-            "encoder_attention_heads": tokenizer.num_attention_heads,
-            "encoder_ffn_dim": tokenizer.intermediate_size,
-            "activation_function": tokenizer.hidden_act,
-            "encoder_causal": True,
-            "encoder_attn_window_size": [tokenizer.sliding_window, 0],
-            "hybrid_attention": True,
-            "swa_per_block": 2,
-            "encoder_skip_layer_id": tokenizer.skip_layer_idx + 1,
-            "avg_pooler": tokenizer.downsample_factor,
-            "num_quantizers": len(tokenizer.codebook_sizes),
-            "codebook_size": tokenizer.codebook_sizes,
-            "rope_theta": int(tokenizer.rope_parameters["rope_theta"]),
-            "decoder_layers": 2,
-        }
-        (root / "audio_tokenizer" / "config.json").write_text(json.dumps(audio_tokenizer_config), encoding="utf-8")
-        save_file(audio_weights, root / "audio_tokenizer" / "model.safetensors")
+    vision = model.config.vision_config
+    vision_config = {
+        "depth": vision.depth,
+        "hidden_size": vision.hidden_size,
+        "intermediate_size": vision.intermediate_size,
+        "num_heads": vision.num_heads,
+        "num_key_value_heads": vision.num_key_value_heads,
+        "qk_channels": vision.head_dim,
+        "in_chans": vision.in_channels,
+        "patch_size": vision.patch_size,
+        "temporal_patch_size": vision.temporal_patch_size,
+        "spatial_merge_size": vision.spatial_merge_size,
+        "out_hidden_size": vision.out_hidden_size,
+        "visual_token_window_size": vision.sliding_window,
+        "use_sink": True,
+        "fullatt_block_indexes": [i for i, kind in enumerate(vision.layer_types) if kind == "full_attention"],
+        "vit_window_attn_types": [
+            -1 if kind == "full_attention" else int(order == "column_major")
+            for kind, order in zip(vision.layer_types, vision.patch_orders)
+        ],
+    }
+    audio = model.config.audio_config
+    audio_config = {
+        "audio_channels": audio.num_codebooks,
+        "group_size": audio.group_size,
+        "input_local_dim": audio.hidden_size,
+        "input_local_layers": audio.num_hidden_layers,
+        "input_local_attn_heads": audio.num_attention_heads,
+        "input_local_head_dim": audio.head_dim,
+        "input_local_intermediate_size": audio.intermediate_size,
+        "input_full_attention": True,
+        "add_post_norm": True,
+        "out_hidden_size": audio.out_hidden_size,
+        "projection_layers": 2,
+        "rope_theta": int(audio.rope_parameters["rope_theta"]),
+        "partial_rotary_factor": 1.0,
+        "speech_vocab_size": "-".join(map(str, audio.codebook_vocab_sizes)),
+        "speech_zeroemb_idx": "-".join(map(str, audio.codebook_pad_token_ids)),
+        "audio_segment_size": model.config.audio_tokenizer_config.segment_length,
+    }
+    token_ids = dict(
+        zip(["image", "video", "audio", "vision_start", "vision_end", "audio_start", "audio_end"], range(4, 11))
+    )
+    original_config.update(
+        vision_config=vision_config,
+        audio_config=audio_config,
+        **{f"{name}_token_id": token_id for name, token_id in token_ids.items()},
+        processor_config={
+            "patch_size": 2,
+            "merge_size": 2,
+            "image_min_pixels": 16,
+            "image_max_pixels": 256,
+            "video_start_token_id": 11,
+            "video_end_token_id": 12,
+            "audio_sampling_rate": 16000,
+            "audio_n_mels": 4,
+            "fps": 1.0,
+        },
+    )
+    (root / "audio_tokenizer").mkdir()
+    tokenizer = model.config.audio_tokenizer_config
+    audio_tokenizer_config = {
+        "d_model": tokenizer.hidden_size,
+        "n_mels": tokenizer.num_mel_bins,
+        "kernel_size": tokenizer.conv_kernel_size,
+        "stride_size": tokenizer.conv_stride,
+        "encoder_layers": tokenizer.num_hidden_layers,
+        "encoder_attention_heads": tokenizer.num_attention_heads,
+        "encoder_ffn_dim": tokenizer.intermediate_size,
+        "activation_function": tokenizer.hidden_act,
+        "encoder_causal": True,
+        "encoder_attn_window_size": [tokenizer.sliding_window, 0],
+        "hybrid_attention": True,
+        "swa_per_block": 2,
+        "encoder_skip_layer_id": tokenizer.skip_layer_idx + 1,
+        "avg_pooler": tokenizer.downsample_factor,
+        "num_quantizers": len(tokenizer.codebook_sizes),
+        "codebook_size": tokenizer.codebook_sizes,
+        "rope_theta": int(tokenizer.rope_parameters["rope_theta"]),
+        "decoder_layers": 2,
+    }
+    (root / "audio_tokenizer" / "config.json").write_text(json.dumps(audio_tokenizer_config), encoding="utf-8")
+    save_file(audio_weights, root / "audio_tokenizer" / "model.safetensors")
 
     (root / "config.json").write_text(json.dumps(original_config), encoding="utf-8")
     (root / "generation_config.json").write_text(
@@ -954,10 +945,10 @@ def write_original_checkpoint(model, directory, multimodal=True, tp_size=2, fp8_
 
 
 @require_torch
-class MiMoV2VLConversionTest(unittest.TestCase):
+class MiMoV2_6FlashConversionTest(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(0)
-        self.model = MiMoV2VLForConditionalGeneration(get_config()).eval()
+        self.model = MiMoV2_6FlashForConditionalGeneration(get_config()).eval()
 
     def test_mxfp4_unpacking_and_scaling(self):
         packed = torch.tensor([[0x10, 0x32, 0x54, 0x76, 0x98, 0xBA, 0xDC, 0xFE]], dtype=torch.uint8)
@@ -1015,7 +1006,7 @@ class MiMoV2VLConversionTest(unittest.TestCase):
             convert_script.convert_checkpoint(original, output, dtype=torch.float32)
 
             restored = AutoModelForImageTextToText.from_pretrained(output, local_files_only=True).eval()
-            self.assertIsInstance(restored, MiMoV2VLForConditionalGeneration)
+            self.assertIsInstance(restored, MiMoV2_6FlashForConditionalGeneration)
             state_dict = restored.state_dict()
             for name, expected in self.model.state_dict().items():
                 torch.testing.assert_close(state_dict[name], expected, rtol=0, atol=0, msg=name)
@@ -1032,21 +1023,6 @@ class MiMoV2VLConversionTest(unittest.TestCase):
             self.assertEqual(processor.feature_extractor.num_codebooks, restored.config.audio_config.num_codebooks)
             self.assertEqual(processor.feature_extractor.sampling_rate, 16000)
 
-    def test_convert_text_checkpoint(self):
-        from transformers import AutoModelForCausalLM, MiMoV2FlashForCausalLM
-
-        with tempfile.TemporaryDirectory() as directory:
-            original = write_original_checkpoint(self.model, Path(directory) / "original", multimodal=False)
-            output = Path(directory) / "converted"
-            convert_script.convert_checkpoint(original, output, dtype=torch.float32)
-            restored = AutoModelForCausalLM.from_pretrained(output, local_files_only=True).eval()
-            self.assertIsInstance(restored, MiMoV2FlashForCausalLM)
-            inputs = {"input_ids": torch.tensor([[2, 7, 8, 9, 10, 11]])}
-            with torch.no_grad():
-                torch.testing.assert_close(
-                    restored(**inputs).logits, self.model(**inputs).logits, rtol=1e-4, atol=1e-5
-                )
-
     def test_dry_run_only_reads_headers(self):
         import struct
 
@@ -1060,8 +1036,8 @@ class MiMoV2VLConversionTest(unittest.TestCase):
             output = Path(directory) / "converted"
             config, processor = convert_script.convert_checkpoint(original, output, dry_run=True)
             self.assertFalse(output.exists())
-            self.assertEqual(config.architectures, ["MiMoV2VLForConditionalGeneration"])
-            self.assertEqual(config.model_type, "mimo_v2_vl")
+            self.assertEqual(config.architectures, ["MiMoV2_6FlashForConditionalGeneration"])
+            self.assertEqual(config.model_type, "mimo_v2_6_flash")
             self.assertEqual(processor.image_token_id, config.image_token_id)
 
     def test_dry_run_detects_missing_weights(self):

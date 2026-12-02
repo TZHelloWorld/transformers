@@ -12,28 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """
-Convert an original MiMo V2.x checkpoint (`model_type="mimo_v2"`) into a native Transformers checkpoint.
+Convert XiaomiMiMo/MiMo-V2.6-Flash-RL into a native Transformers checkpoint.
 
-The original checkpoints (`XiaomiMiMo/MiMo-V2.5`, `XiaomiMiMo/MiMo-V2.6-Flash-RL`, `XiaomiMiMo/MiMo-V2.6-Pro-RL` and the
-text-only `XiaomiMiMo/MiMo-V2.5-Pro`) all declare `model_type="mimo_v2"` and `architectures=["MiMoV2ForCausalLM"]`,
-and store:
+The original checkpoint declares `model_type="mimo_v2"` and `architectures=["MiMoV2ForCausalLM"]`, and stores:
     - a flat `config.json`, with the vision/audio settings and the preprocessing settings (`processor_config`)
       nested inside it,
     - TP-interleaved fused `qkv_proj` weights, FP8 (block-scaled) dense weights and FP8 or MXFP4 expert weights,
-    - for multimodal checkpoints, the learned audio tokenizer in the `audio_tokenizer` directory.
+    - the learned audio tokenizer in the `audio_tokenizer` directory.
 
 This script dequantizes every weight, splits the fused QKV projections and renames the tensors to the native layout.
-The experts of multimodal checkpoints are also fused like in the native model, which needs no load-time conversion.
-It writes the configuration with a distinct `model_type`/`architectures` per family, together with the processor:
-    - multimodal checkpoints: `model_type="mimo_v2_vl"`, [`MiMoV2VLForConditionalGeneration`], [`MiMoV2VLProcessor`],
-    - text-only checkpoints: `model_type="mimo_v2_flash"`, [`MiMoV2FlashForCausalLM`], tokenizer.
+The experts are fused like in the native model, which needs no load-time conversion. The output uses
+`model_type="mimo_v2_6_flash"`, `MiMoV2_6FlashForConditionalGeneration` and `MiMoV2_6FlashProcessor`.
 
 The conversion is first planned from the safetensors headers and checked against the names and shapes of the model,
 before any weight is read. `--dry_run` stops there, which validates a conversion with the configuration, tokenizer
 files and headers only (e.g. a copy of a Hub repository without its weights).
 
 Sample usage:
-    python src/transformers/models/mimo_v2_vl/convert_mimo_v2_vl_weights_to_hf.py \
+    python src/transformers/models/mimo_v2_6_flash/convert_mimo_v2_6_flash_weights_to_hf.py \
         --input_dir /path/to/MiMo-V2.6-Flash-RL --output_dir /path/to/MiMo-V2.6-Flash-RL-hf --device cuda
 
 The converted directory can then be uploaded as a native repository, e.g. with
@@ -56,19 +52,18 @@ from safetensors.torch import save_file
 
 from transformers import (
     GenerationConfig,
-    MiMoV2FlashConfig,
-    MiMoV2FlashForCausalLM,
-    MiMoV2VLConfig,
-    MiMoV2VLFeatureExtractor,
-    MiMoV2VLForConditionalGeneration,
-    MiMoV2VLImageProcessor,
-    MiMoV2VLProcessor,
-    MiMoV2VLVideoProcessor,
+    MiMoV2_6FlashConfig,
+    MiMoV2_6FlashFeatureExtractor,
+    MiMoV2_6FlashForConditionalGeneration,
+    MiMoV2_6FlashImageProcessor,
+    MiMoV2_6FlashProcessor,
+    MiMoV2_6FlashVideoProcessor,
     TokenizersBackend,
 )
-from transformers.core_model_loading import revert_weight_conversion
 from transformers.integrations.mxfp4 import FP4_VALUES
-from transformers.models.mimo_v2_flash.convert_mimo_v2_flash_weights_to_hf import convert_config_kwargs
+from transformers.models.mimo_v2_flash.convert_mimo_v2_flash_weights_to_hf import (
+    convert_config as convert_flash_config,
+)
 from transformers.utils.hub import convert_file_size_to_int
 
 
@@ -98,7 +93,7 @@ MULTIMODAL_KEYS = {
     "audio_end_token_id",
 }
 
-# Original `vision_config` entries -> `MiMoV2VLVisionConfig` arguments (`fullatt_block_indexes` and
+# Original `vision_config` entries -> `MiMoV2_6FlashVisionConfig` arguments (`fullatt_block_indexes` and
 # `vit_window_attn_types` are converted to `layer_types` and `patch_orders`).
 VISION_CONFIG_MAPPING = {
     "depth": "depth",
@@ -115,7 +110,7 @@ VISION_CONFIG_MAPPING = {
     "out_hidden_size": "out_hidden_size",
     "visual_token_window_size": "sliding_window",
 }
-# Original `audio_config` entries -> `MiMoV2VLAudioConfig` arguments (`rope_theta`, `speech_vocab_size` and
+# Original `audio_config` entries -> `MiMoV2_6FlashAudioConfig` arguments (`rope_theta`, `speech_vocab_size` and
 # `speech_zeroemb_idx` are converted separately).
 AUDIO_CONFIG_MAPPING = {
     "audio_channels": "num_codebooks",
@@ -128,7 +123,7 @@ AUDIO_CONFIG_MAPPING = {
     "input_local_hidden_dropout": "attention_dropout",
     "out_hidden_size": "out_hidden_size",
 }
-# Original `audio_tokenizer/config.json` entries -> `MiMoV2VLAudioTokenizerConfig` arguments (the attention window,
+# Original `audio_tokenizer/config.json` entries -> `MiMoV2_6FlashAudioTokenizerConfig` arguments (the attention window,
 # layer pattern, skip connection, codebook sizes and `rope_theta` are converted separately).
 AUDIO_TOKENIZER_CONFIG_MAPPING = {
     "d_model": "hidden_size",
@@ -141,7 +136,7 @@ AUDIO_TOKENIZER_CONFIG_MAPPING = {
     "activation_function": "hidden_act",
     "avg_pooler": "downsample_factor",
 }
-# Original `processor_config` entries -> `MiMoV2VLFeatureExtractor` arguments.
+# Original `processor_config` entries -> `MiMoV2_6FlashFeatureExtractor` arguments.
 FEATURE_EXTRACTOR_CONFIG_MAPPING = {
     "audio_sampling_rate": "sampling_rate",
     "audio_nfft": "n_fft",
@@ -223,11 +218,19 @@ def parse_per_codebook_values(value: str | int | list[int], num_codebooks: int) 
     return value * num_codebooks if len(value) == 1 else value
 
 
-def is_multimodal(original_config: dict) -> bool:
-    return bool(original_config.get("vision_config") or original_config.get("audio_config"))
-
-
 def convert_text_config(original_config: dict) -> dict:
+    # Flash shares the original V2 Flash attention layout: identical Q/K/V dimensions in both layer types,
+    # doubled sliding KV heads, and sinks only in sliding layers.
+    for name, expected in {
+        "swa_num_attention_heads": original_config["num_attention_heads"],
+        "swa_num_key_value_heads": 2 * original_config["num_key_value_heads"],
+        "swa_head_dim": original_config["head_dim"],
+        "swa_v_head_dim": original_config["v_head_dim"],
+        "add_full_attention_sink_bias": False,
+        "add_swa_attention_sink_bias": True,
+    }.items():
+        if original_config.get(name, expected) != expected:
+            raise ValueError(f"MiMo V2.6 Flash requires {name}={expected}.")
     text_config = {
         key: value
         for key, value in original_config.items()
@@ -236,7 +239,10 @@ def convert_text_config(original_config: dict) -> dict:
     # Older checkpoints use the legacy `torch_dtype` name, sometimes next to a null `dtype` (or the opposite).
     torch_dtype = text_config.pop("torch_dtype", None)
     text_config["dtype"] = text_config.get("dtype") or torch_dtype
-    return convert_config_kwargs(text_config)
+    text_config = convert_flash_config(text_config).to_dict()
+    text_config.pop("model_type")
+    text_config.pop("output_router_logits", None)
+    return text_config
 
 
 def convert_vision_config(original_vision_config: dict) -> dict:
@@ -341,10 +347,8 @@ def load_original_config(input_dir: Path) -> dict:
     return json.loads((input_dir / "config.json").read_text(encoding="utf-8"))
 
 
-def convert_config(original_config: dict, input_dir: Path) -> MiMoV2VLConfig | MiMoV2FlashConfig:
+def convert_config(original_config: dict, input_dir: Path) -> MiMoV2_6FlashConfig:
     text_config = convert_text_config(original_config)
-    if not is_multimodal(original_config):
-        return MiMoV2FlashConfig(**text_config)
 
     original_audio_tokenizer_config = json.loads(
         (input_dir / "audio_tokenizer" / "config.json").read_text(encoding="utf-8")
@@ -354,7 +358,7 @@ def convert_config(original_config: dict, input_dir: Path) -> MiMoV2VLConfig | M
         for name in MULTIMODAL_KEYS
         if name.endswith("_token_id") and get_token_id(original_config, name) is not None
     }
-    return MiMoV2VLConfig(
+    return MiMoV2_6FlashConfig(
         text_config=text_config,
         vision_config=convert_vision_config(original_config["vision_config"]),
         audio_config=convert_audio_config(original_config["audio_config"]),
@@ -380,7 +384,7 @@ def convert_generation_config(input_dir: Path) -> GenerationConfig | None:
     return GenerationConfig(**generation_config)
 
 
-def convert_processor(original_config: dict, input_dir: Path, config: MiMoV2VLConfig) -> MiMoV2VLProcessor:
+def convert_processor(original_config: dict, input_dir: Path, config: MiMoV2_6FlashConfig) -> MiMoV2_6FlashProcessor:
     processor_config = original_config.get("processor_config") or {}
     vision_config = config.vision_config
     audio_tokenizer_config = config.audio_tokenizer_config
@@ -401,16 +405,15 @@ def convert_processor(original_config: dict, input_dir: Path, config: MiMoV2VLCo
             "longest_edge": processor_config.get(f"{modality}_max_pixels", 4096 * factor**2),
         }
 
-    image_processor = MiMoV2VLImageProcessor(**spatial_kwargs, size=pixel_budget("image"))
+    image_processor = MiMoV2_6FlashImageProcessor(**spatial_kwargs, size=pixel_budget("image"))
     video_kwargs = {
-        "temporal_compression_ratio": processor_config.get("temporal_compression_ratio"),
         "total_max_pixels": processor_config.get("video_total_max_pixels"),
         "fps": processor_config.get("fps"),
         "num_frames": processor_config.get("num_frames"),
         "min_frames": processor_config.get("min_frames"),
         "max_frames": processor_config.get("max_frames"),
     }
-    video_processor = MiMoV2VLVideoProcessor(
+    video_processor = MiMoV2_6FlashVideoProcessor(
         **spatial_kwargs,
         size=pixel_budget("video"),
         **{key: value for key, value in video_kwargs.items() if value is not None},
@@ -427,7 +430,7 @@ def convert_processor(original_config: dict, input_dir: Path, config: MiMoV2VLCo
         "group_size": config.audio_config.group_size,
     }
     feature_extractor_kwargs.update(rename_config_keys(processor_config, FEATURE_EXTRACTOR_CONFIG_MAPPING))
-    feature_extractor = MiMoV2VLFeatureExtractor(**feature_extractor_kwargs)
+    feature_extractor = MiMoV2_6FlashFeatureExtractor(**feature_extractor_kwargs)
 
     # Use the special tokens of the checkpoint's token IDs.
     token_kwargs = {}
@@ -441,7 +444,7 @@ def convert_processor(original_config: dict, input_dir: Path, config: MiMoV2VLCo
         for key in ("video_audio_interleave_length", "use_per_grid_t_timestamps")
         if key in processor_config
     }
-    return MiMoV2VLProcessor(
+    return MiMoV2_6FlashProcessor(
         image_processor=image_processor,
         video_processor=video_processor,
         feature_extractor=feature_extractor,
@@ -472,16 +475,10 @@ def dequantize_fp8(weight: torch.Tensor, scales: torch.Tensor, block_size: tuple
 
 def get_attention_shape(text_config, layer_idx: int) -> tuple[int, int, int, int]:
     """Returns the query heads, KV heads, query/key head dim and value head dim of a decoder layer."""
-    if text_config.layer_types[layer_idx] == "sliding_attention":
-        return (
-            text_config.swa_num_attention_heads,
-            text_config.swa_num_key_value_heads,
-            text_config.swa_head_dim,
-            text_config.swa_v_head_dim,
-        )
+    is_sliding = text_config.layer_types[layer_idx] == "sliding_attention"
     return (
         text_config.num_attention_heads,
-        text_config.num_key_value_heads,
+        text_config.num_key_value_heads * (2 if is_sliding else 1),
         text_config.head_dim,
         text_config.v_head_dim,
     )
@@ -715,15 +712,14 @@ def fuse_expert_steps(steps: list[ConversionStep]) -> list[ConversionStep]:
 
 def plan_conversion(
     checkpoint: SafetensorsCheckpoint,
-    audio_tokenizer: SafetensorsCheckpoint | None,
-    config,
+    audio_tokenizer: SafetensorsCheckpoint,
+    config: MiMoV2_6FlashConfig,
     original_config: dict,
     tp_size: int | None = None,
     device: str = "cpu",
 ) -> list[ConversionStep]:
     """Lists the conversion of every tensor, using only the checkpoint headers."""
-    multimodal = audio_tokenizer is not None
-    text_config = config.get_text_config()
+    text_config = config.text_config
     quantization_config = original_config.get("quantization_config") or {}
     fp8_block_size = tuple(quantization_config.get("weight_block_size", (128, 128)))
     mxfp4_block_size = quantization_config.get("mxfp4_block_size", 32)
@@ -743,10 +739,7 @@ def plan_conversion(
         ):
             continue
         shape = checkpoint.shape(name)
-        target = name
-        if multimodal:
-            # Unlike the text-only model, the native multimodal model has no load-time renaming of its sinks.
-            target = convert_key(name, ORIGINAL_TO_CONVERTED_KEY_MAPPING).replace(".attention_sink_bias", ".sinks")
+        target = convert_key(name, ORIGINAL_TO_CONVERTED_KEY_MAPPING).replace(".attention_sink_bias", ".sinks")
         stem = name.removesuffix(".weight")
         fp8_scale_name = f"{stem}.weight_scale_inv"
         if not name.endswith(".weight") or fp8_scale_name not in checkpoint:
@@ -782,35 +775,29 @@ def plan_conversion(
             convert = partial(load_tensor, checkpoint, name)
         steps.append(ConversionStep(names, shapes, partial(convert, device=device)))
 
-    if multimodal:
-        steps = fuse_expert_steps(steps)
-        num_quantizers = len(config.audio_tokenizer_config.codebook_sizes)
-        for name in audio_tokenizer.names():
-            # Only the encoder and the codebooks of the quantizer stages used by the model are needed: the decoder
-            # and the training statistics of the codebooks (`cluster_size`, `embed_avg`, `inited`) are dropped.
-            if not name.startswith("encoder.") or name.endswith(("cluster_size", "embed_avg", "inited")):
-                continue
-            if (match := re.search(r"\.quantizer\.vq\.layers\.(\d+)\.", name)) and int(match[1]) >= num_quantizers:
-                continue
-            steps.append(
-                ConversionStep(
-                    [convert_key(name, AUDIO_TOKENIZER_ORIGINAL_TO_CONVERTED_KEY_MAPPING)],
-                    [audio_tokenizer.shape(name)],
-                    partial(load_tensor, audio_tokenizer, name),
-                )
+    steps = fuse_expert_steps(steps)
+    num_quantizers = len(config.audio_tokenizer_config.codebook_sizes)
+    for name in audio_tokenizer.names():
+        # Only the encoder and inference codebooks are needed; drop decoder weights and training statistics.
+        if not name.startswith("encoder.") or name.endswith(("cluster_size", "embed_avg", "inited")):
+            continue
+        if (match := re.search(r"\.quantizer\.vq\.layers\.(\d+)\.", name)) and int(match[1]) >= num_quantizers:
+            continue
+        steps.append(
+            ConversionStep(
+                [convert_key(name, AUDIO_TOKENIZER_ORIGINAL_TO_CONVERTED_KEY_MAPPING)],
+                [audio_tokenizer.shape(name)],
+                partial(load_tensor, audio_tokenizer, name),
             )
+        )
     return steps
 
 
 def get_expected_checkpoint_shapes(model_class, config) -> dict[str, tuple[int, ...]]:
-    """
-    Returns the names and shapes of a saved native checkpoint: like `save_pretrained`, the load-time conversions of
-    `conversion_mapping.py` (the per-expert layout of the text-only model) are reverted.
-    """
+    """Returns the native names and shapes without allocating model weights."""
     with torch.device("meta"):
         model = model_class(config)
-    state_dict = revert_weight_conversion(model, model.state_dict())
-    return {name: tuple(tensor.shape) for name, tensor in state_dict.items()}
+    return {name: tuple(tensor.shape) for name, tensor in model.state_dict().items()}
 
 
 def check_conversion_plan(steps: list[ConversionStep], model_class, config):
@@ -867,19 +854,13 @@ def convert_checkpoint(
     input_dir = Path(input_dir)
     original_config = load_original_config(input_dir)
     config = convert_config(original_config, input_dir)
-    multimodal = isinstance(config, MiMoV2VLConfig)
-    model_class = MiMoV2VLForConditionalGeneration if multimodal else MiMoV2FlashForCausalLM
+    model_class = MiMoV2_6FlashForConditionalGeneration
     config.architectures = [model_class.__name__]
-    if multimodal:
-        processor = convert_processor(original_config, input_dir, config)
-    else:
-        processor = TokenizersBackend.from_pretrained(input_dir)
+    processor = convert_processor(original_config, input_dir, config)
     generation_config = convert_generation_config(input_dir)
 
     checkpoint = SafetensorsCheckpoint(input_dir)
-    audio_tokenizer = (
-        SafetensorsCheckpoint(input_dir / "audio_tokenizer" / "model.safetensors") if multimodal else None
-    )
+    audio_tokenizer = SafetensorsCheckpoint(input_dir / "audio_tokenizer" / "model.safetensors")
     steps = plan_conversion(checkpoint, audio_tokenizer, config, original_config, tp_size, device)
     check_conversion_plan(steps, model_class, config)
     if dry_run:
